@@ -1,0 +1,47 @@
+# LLM推理服务配置
+server:
+  host: "0.0.0.0"
+  port: 8000
+  workers: 1
+  log_level: "info"
+
+# 模型配置
+model:
+  name: "microsoft/DialoGPT-medium"  # 默认使用较小模型用于开发测试
+  device: "auto"  # auto/cpu/cuda
+  max_length: 1024
+  temperature: 0.7
+  top_p: 0.9
+  do_sample: true
+  
+# 任务配置
+tasks:
+  code_review:
+    max_tokens: 2048
+    temperature: 0.3
+  commit_message:
+    max_tokens: 200
+    temperature: 0.5
+  release_notes:
+    max_tokens: 4096
+    temperature: 0.6
+
+# API配置
+api:
+  title: "CAE-LLM推理服务"
+  description: "企业内网LLM推理API服务"
+  version: "1.0.0"
+  docs_url: "/docs"
+  redoc_url: "/redoc"
+
+# 安全配置
+security:
+  api_key_header: "X-API-Key"
+  allowed_hosts: ["*"]  # 生产环境请限制具体IP
+  
+# 日志配置
+logging:
+  level: "INFO"
+  format: "{time} | {level} | {message}"
+  rotation: "10 MB"
+  retention: "30 days"

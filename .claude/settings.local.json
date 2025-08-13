@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(mkdir:*)",
+      "Bash(python tests:*)",
+      "Bash(pip install:*)",
+      "Bash(python:*)",
+      "Bash(copy \"C:\\000_School\\99_other\\LLM_Assitant\\client-tools\\common\\utils.py\" \"C:\\000_School\\99_other\\LLM_Assitant\\release-generator\\common\\utils.py\")",
+      "Bash(cp:*)",
+      "Bash(git init:*)",
+      "Bash(git add:*)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}

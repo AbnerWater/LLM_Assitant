@@ -1,0 +1,115 @@
+# Jenkins代码分析模块配置
+
+# LLM服务配置
+llm_service:
+  base_url: "http://llm-service:8000"
+  timeout: 30
+  api_key: null
+
+# 分析配置
+analysis:
+  max_diff_size: 50000      # 最大diff大小(字符)
+  min_diff_size: 10         # 最小diff大小
+  skip_file_patterns:       # 跳过分析的文件模式
+    - "*.log"
+    - "*.tmp"
+    - "*.bak"
+    - "*.jpg"
+    - "*.png"
+    - "*.gif"
+    - "*.exe"
+    - "*.dll"
+    - "*.so"
+
+# 关键文件配置
+critical_files:
+  patterns:                 # 关键文件模式
+    - "src/core/*.h"
+    - "src/core/*.hpp"
+    - "src/core/*.cpp"
+    - "include/*.h"
+    - "include/*.hpp"
+    - "lib/*.so"
+    - "lib/*.dll"
+    - "config/*.ini"
+    - "config/*.xml"
+    - "Makefile"
+    - "CMakeLists.txt"
+    - "*.cmake"
+  directories:              # 关键目录
+    - "src/core"
+    - "include"
+    - "external"
+    - "config"
+
+# 影响分析配置
+impact_analysis:
+  dependency_map:           # 依赖关系映射
+    "src/core/*.h":
+      - "src/modules/*"
+      - "src/plugins/*"
+      - "test/*"
+      - "examples/*"
+    "include/*.h":
+      - "src/*"
+      - "examples/*"
+      - "test/*"
+      - "applications/*"
+    "lib/*.so":
+      - "src/*"
+      - "applications/*"
+    "config/*.ini":
+      - "src/*"
+      - "applications/*"
+  
+  risk_levels:              # 风险级别
+    high:
+      - "src/core/*"
+      - "include/*"
+      - "lib/*"
+    medium:
+      - "src/modules/*"
+      - "src/plugins/*"
+      - "config/*"
+    low:
+      - "test/*"
+      - "docs/*"
+      - "examples/*"
+
+# 邮件配置
+email:
+  smtp_server: "smtp.company.com"
+  smtp_port: 587
+  smtp_user: "noreply@company.com"
+  smtp_password: "your-smtp-password"
+  use_tls: true
+  from_email: "CAE-LLM System <noreply@company.com>"
+  
+  recipients:               # 收件人配置
+    code_review:            # 代码审查报告
+      - "dev-team@company.com"
+      - "tech-lead@company.com"
+    service_error:          # 服务错误通知
+      - "admin@company.com"
+      - "devops@company.com"
+    pipeline_failure:       # 流水线失败通知
+      - "devops@company.com"
+      - "jenkins-admin@company.com"
+    pipeline_warning:       # 流水线警告通知
+      - "devops@company.com"
+
+# 模板配置
+templates:
+  base_path: "templates"
+  email_template: "email_template.html"
+
+# 日志配置
+logging:
+  level: "INFO"             # DEBUG/INFO/WARNING/ERROR
+  format: "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
+
+# Jenkins配置
+jenkins:
+  workspace_cleanup: false # 是否清理工作空间
+  timeout_minutes: 10       # 流水线超时时间
+  retry_count: 1           # 失败重试次数

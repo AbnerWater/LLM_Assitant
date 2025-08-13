@@ -1,0 +1,303 @@
+pipeline {
+    agent any
+    
+    parameters {
+        string(name: 'REVISION', defaultValue: '', description: 'SVN revision number')
+        string(name: 'REPOSITORY', defaultValue: '', description: 'SVN repository path')
+        string(name: 'AUTHOR', defaultValue: '', description: 'Commit author')
+    }
+    
+    environment {
+        // LLM服务配置
+        LLM_SERVICE_URL = 'http://llm-service:8000'
+        
+        // 邮件配置
+        SMTP_SERVER = 'smtp.company.com'
+        
+        // 工作目录
+        WORKSPACE_DIR = "${WORKSPACE}/analysis"
+        
+        // 配置文件路径
+        CONFIG_FILE = "${WORKSPACE}/config/analysis_config.yaml"
+    }
+    
+    options {
+        // 构建超时
+        timeout(time: 10, unit: 'MINUTES')
+        
+        // 保留构建历史
+        buildDiscarder(logRotator(numToKeepStr: '50'))
+        
+        // 时间戳
+        timestamps()
+    }
+    
+    stages {
+        stage('Preparation') {
+            steps {
+                script {
+                    echo "=== CAE-LLM 代码分析流水线 ==="
+                    echo "SVN Revision: ${params.REVISION}"
+                    echo "Repository: ${params.REPOSITORY}"
+                    echo "Author: ${params.AUTHOR}"
+                    
+                    // 检查必需参数
+                    if (!params.REVISION) {
+                        error "REVISION parameter is required"
+                    }
+                    
+                    // 创建工作目录
+                    sh "mkdir -p ${WORKSPACE_DIR}"
+                    
+                    // 设置构建描述
+                    currentBuild.description = "Analysis for Rev ${params.REVISION} by ${params.AUTHOR}"
+                }
+            }
+        }
+        
+        stage('Health Check') {
+            steps {
+                script {
+                    echo "检查LLM推理服务状态..."
+                    
+                    def healthCheck = sh(
+                        script: "curl -s -f ${LLM_SERVICE_URL}/api/v1/health || echo 'FAILED'",
+                        returnStdout: true
+                    ).trim()
+                    
+                    if (healthCheck.contains('FAILED')) {
+                        echo "⚠️ LLM服务不可用，将标记构建为UNSTABLE"
+                        currentBuild.result = 'UNSTABLE'
+                        
+                        // 发送服务不可用通知
+                        sh """
+                            python3 ${WORKSPACE}/scripts/send_report.py \\
+                                --type service_error \\
+                                --revision ${params.REVISION} \\
+                                --author '${params.AUTHOR}' \\
+                                --error 'LLM推理服务不可用'
+                        """
+                        
+                        return  // 退出pipeline但不失败
+                    }
+                    
+                    echo "✅ LLM推理服务状态正常"
+                }
+            }
+        }
+        
+        stage('Extract Changes') {
+            steps {
+                script {
+                    echo "提取SVN变更信息..."
+                    
+                    // 获取diff内容
+                    def diffResult = sh(
+                        script: "svn diff -c ${params.REVISION} ${params.REPOSITORY}",
+                        returnStdout: true
+                    ).trim()
+                    
+                    // 保存diff到文件
+                    writeFile file: "${WORKSPACE_DIR}/changes.diff", text: diffResult
+                    
+                    // 获取变更文件列表
+                    def changedFiles = sh(
+                        script: "svnlook changed -r ${params.REVISION} ${params.REPOSITORY}",
+                        returnStdout: true
+                    ).trim()
+                    
+                    writeFile file: "${WORKSPACE_DIR}/changed_files.txt", text: changedFiles
+                    
+                    // 获取提交日志
+                    def commitLog = sh(
+                        script: "svnlook log -r ${params.REVISION} ${params.REPOSITORY}",
+                        returnStdout: true
+                    ).trim()
+                    
+                    writeFile file: "${WORKSPACE_DIR}/commit_log.txt", text: commitLog
+                    
+                    echo "变更信息提取完成:"
+                    echo "- 变更文件数: ${changedFiles.split('\\n').length}"
+                    echo "- Diff大小: ${diffResult.length()} 字符"
+                }
+            }
+        }
+        
+        stage('Code Analysis') {
+            steps {
+                script {
+                    echo "执行AI代码分析..."
+                    
+                    // 调用代码分析脚本
+                    def analysisResult = sh(
+                        script: """
+                            python3 ${WORKSPACE}/scripts/analyze_code.py \\
+                                --revision ${params.REVISION} \\
+                                --repository '${params.REPOSITORY}' \\
+                                --author '${params.AUTHOR}' \\
+                                --workspace ${WORKSPACE_DIR} \\
+                                --config ${CONFIG_FILE}
+                        """,
+                        returnStdout: true
+                    ).trim()
+                    
+                    echo "代码分析完成"
+                    
+                    // 检查分析结果
+                    def analysisFile = "${WORKSPACE_DIR}/analysis_result.json"
+                    if (!fileExists(analysisFile)) {
+                        echo "⚠️ 代码分析未生成结果文件"
+                        currentBuild.result = 'UNSTABLE'
+                        return
+                    }
+                    
+                    // 读取分析结果
+                    def analysisData = readJSON file: analysisFile
+                    
+                    // 设置构建状态
+                    if (analysisData.status == 'success') {
+                        echo "✅ 代码分析成功完成"
+                    } else {
+                        echo "⚠️ 代码分析存在问题: ${analysisData.error}"
+                        currentBuild.result = 'UNSTABLE'
+                    }
+                }
+            }
+        }
+        
+        stage('Impact Analysis') {
+            when {
+                expression {
+                    // 只有当变更涉及关键文件时才执行影响分析
+                    def changedFiles = readFile("${WORKSPACE_DIR}/changed_files.txt")
+                    return sh(
+                        script: """
+                            python3 ${WORKSPACE}/scripts/check_critical_files.py \\
+                                --files '${changedFiles}' \\
+                                --config ${CONFIG_FILE}
+                        """,
+                        returnStatus: true
+                    ) == 0
+                }
+            }
+            steps {
+                script {
+                    echo "执行关键文件影响分析..."
+                    
+                    sh """
+                        python3 ${WORKSPACE}/scripts/analyze_impact.py \\
+                            --revision ${params.REVISION} \\
+                            --repository '${params.REPOSITORY}' \\
+                            --workspace ${WORKSPACE_DIR} \\
+                            --config ${CONFIG_FILE}
+                    """
+                    
+                    echo "✅ 影响分析完成"
+                }
+            }
+        }
+        
+        stage('Generate Report') {
+            steps {
+                script {
+                    echo "生成分析报告..."
+                    
+                    // 生成HTML报告
+                    sh """
+                        python3 ${WORKSPACE}/scripts/generate_html_report.py \\
+                            --revision ${params.REVISION} \\
+                            --author '${params.AUTHOR}' \\
+                            --workspace ${WORKSPACE_DIR} \\
+                            --output ${WORKSPACE_DIR}/report.html
+                    """
+                    
+                    // 检查报告文件
+                    if (fileExists("${WORKSPACE_DIR}/report.html")) {
+                        echo "✅ HTML报告生成成功"
+                        
+                        // 归档报告文件
+                        archiveArtifacts artifacts: 'analysis/report.html', fingerprint: true
+                        
+                    } else {
+                        echo "⚠️ HTML报告生成失败"
+                        currentBuild.result = 'UNSTABLE'
+                    }
+                }
+            }
+        }
+        
+        stage('Send Notification') {
+            steps {
+                script {
+                    echo "发送邮件通知..."
+                    
+                    try {
+                        // 发送邮件报告
+                        sh """
+                            python3 ${WORKSPACE}/scripts/send_report.py \\
+                                --type code_review \\
+                                --revision ${params.REVISION} \\
+                                --author '${params.AUTHOR}' \\
+                                --workspace ${WORKSPACE_DIR} \\
+                                --config ${CONFIG_FILE}
+                        """
+                        
+                        echo "✅ 邮件通知发送成功"
+                        
+                    } catch (Exception e) {
+                        echo "⚠️ 邮件发送失败: ${e.getMessage()}"
+                        currentBuild.result = 'UNSTABLE'
+                    }
+                }
+            }
+        }
+    }
+    
+    post {
+        success {
+            echo "🎉 代码分析流水线成功完成"
+        }
+        
+        unstable {
+            echo "⚠️ 代码分析完成但存在问题"
+            
+            // 发送失败通知
+            sh """
+                python3 ${WORKSPACE}/scripts/send_report.py \\
+                    --type pipeline_warning \\
+                    --revision ${params.REVISION} \\
+                    --author '${params.AUTHOR}' \\
+                    --build_url ${BUILD_URL}
+            """
+        }
+        
+        failure {
+            echo "❌ 代码分析流水线失败"
+            
+            // 发送失败通知
+            sh """
+                python3 ${WORKSPACE}/scripts/send_report.py \\
+                    --type pipeline_failure \\
+                    --revision ${params.REVISION} \\
+                    --author '${params.AUTHOR}' \\
+                    --build_url ${BUILD_URL} \\
+                    --error '${currentBuild.description}'
+            """
+        }
+        
+        always {
+            // 清理工作空间（可选）
+            script {
+                if (env.CLEANUP_WORKSPACE == 'true') {
+                    cleanWs()
+                }
+            }
+            
+            // 记录构建时间
+            script {
+                def duration = currentBuild.durationString.replace(' and counting', '')
+                echo "构建耗时: ${duration}"
+            }
+        }
+    }
+}

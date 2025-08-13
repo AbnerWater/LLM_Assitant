@@ -1,0 +1,32 @@
+# LLM API服务配置
+llm_service:
+  # API服务地址
+  base_url: "http://localhost:8000"
+  # 请求超时时间(秒)
+  timeout: 30
+  # API密钥(如果需要)
+  api_key: null
+
+# 提交信息生成配置
+commit_message:
+  # 生成参数
+  temperature: 0.5
+  max_tokens: 200
+  # 是否显示详细diff
+  show_detailed_diff: false
+  # diff最大显示行数
+  max_diff_lines: 50
+
+# 交互配置
+interaction:
+  # 默认编辑器
+  editor: null  # null表示使用系统默认
+  # 是否启用颜色输出
+  colored_output: true
+  # 确认超时时间(秒)
+  confirm_timeout: 30
+
+# 日志配置
+logging:
+  level: "INFO"  # DEBUG/INFO/WARNING/ERROR
+  format: "%(asctime)s | %(levelname)s | %(message)s"

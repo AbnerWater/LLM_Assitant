@@ -1,0 +1,313 @@
+pipeline {
+    agent any
+    
+    parameters {
+        string(name: 'VERSION', defaultValue: '', description: '版本号 (例如: v1.2.0)')
+        string(name: 'START_REVISION', defaultValue: '', description: '起始SVN版本号')
+        string(name: 'END_REVISION', defaultValue: 'HEAD', description: '结束SVN版本号')
+        string(name: 'REPOSITORY', defaultValue: '', description: 'SVN仓库路径')
+        string(name: 'RELEASE_DATE', defaultValue: '', description: '发布日期 (可选，格式: YYYY-MM-DD)')
+        choice(name: 'OUTPUT_FORMAT', choices: ['markdown', 'html', 'both'], description: '输出格式')
+    }
+    
+    environment {
+        // LLM服务配置
+        LLM_SERVICE_URL = 'http://llm-service:8000'
+        
+        // 工作目录
+        WORKSPACE_DIR = "${WORKSPACE}/release-generation"
+        
+        // 配置文件路径
+        CONFIG_FILE = "${WORKSPACE}/config/release_config.yaml"
+        
+        // Python环境
+        PYTHONPATH = "${WORKSPACE}"
+    }
+    
+    options {
+        // 构建超时
+        timeout(time: 15, unit: 'MINUTES')
+        
+        // 保留构建历史
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+        
+        // 时间戳
+        timestamps()
+    }
+    
+    stages {
+        stage('Preparation') {
+            steps {
+                script {
+                    echo "=== 发行说明生成流水线 ==="
+                    echo "版本号: ${params.VERSION}"
+                    echo "版本范围: ${params.START_REVISION} -> ${params.END_REVISION}"
+                    echo "仓库: ${params.REPOSITORY}"
+                    echo "输出格式: ${params.OUTPUT_FORMAT}"
+                    
+                    // 检查必需参数
+                    if (!params.VERSION) {
+                        error "VERSION parameter is required"
+                    }
+                    if (!params.START_REVISION) {
+                        error "START_REVISION parameter is required"
+                    }
+                    if (!params.REPOSITORY) {
+                        error "REPOSITORY parameter is required"
+                    }
+                    
+                    // 创建工作目录
+                    sh "mkdir -p ${WORKSPACE_DIR}"
+                    
+                    // 设置构建描述
+                    currentBuild.description = "Release ${params.VERSION} (${params.START_REVISION}..${params.END_REVISION})"
+                }
+            }
+        }
+        
+        stage('Health Check') {
+            steps {
+                script {
+                    echo "检查系统状态..."
+                    
+                    // 检查SVN
+                    def svnCheck = sh(
+                        script: "svn --version",
+                        returnStatus: true
+                    )
+                    
+                    if (svnCheck != 0) {
+                        error "SVN命令不可用"
+                    }
+                    echo "✅ SVN环境正常"
+                    
+                    // 检查LLM服务
+                    def llmCheck = sh(
+                        script: "curl -s -f ${LLM_SERVICE_URL}/api/v1/health || echo 'FAILED'",
+                        returnStdout: true
+                    ).trim()
+                    
+                    if (llmCheck.contains('FAILED')) {
+                        echo "⚠️ LLM服务不可用，将使用备用方案"
+                        env.USE_LLM = 'false'
+                    } else {
+                        echo "✅ LLM推理服务正常"
+                        env.USE_LLM = 'true'
+                    }
+                }
+            }
+        }
+        
+        stage('Extract SVN Logs') {
+            steps {
+                script {
+                    echo "提取SVN日志..."
+                    
+                    def logsFile = "${WORKSPACE_DIR}/svn_logs.json"
+                    
+                    // 执行日志提取
+                    def extractResult = sh(
+                        script: """
+                            python3 ${WORKSPACE}/scripts/extract_logs.py \\
+                                --repository '${params.REPOSITORY}' \\
+                                --start-revision ${params.START_REVISION} \\
+                                --end-revision ${params.END_REVISION} \\
+                                --output ${logsFile} \\
+                                --format json
+                        """,
+                        returnStatus: true
+                    )
+                    
+                    if (extractResult != 0) {
+                        error "SVN日志提取失败"
+                    }
+                    
+                    // 检查日志文件
+                    if (!fileExists(logsFile)) {
+                        error "日志文件生成失败"
+                    }
+                    
+                    // 读取并显示统计信息
+                    def logsData = readJSON file: logsFile
+                    def summary = logsData.summary
+                    
+                    echo "✅ SVN日志提取完成"
+                    echo "  总提交数: ${summary.total}"
+                    echo "  参与作者: ${summary.author_count}"
+                    echo "  文件变更: ${summary.file_changes}"
+                }
+            }
+        }
+        
+        stage('Generate Release Notes') {
+            steps {
+                script {
+                    echo "生成发行说明..."
+                    
+                    def logsFile = "${WORKSPACE_DIR}/svn_logs.json"
+                    def notesFile = "${WORKSPACE_DIR}/release_notes.md"
+                    
+                    // 准备生成参数
+                    def generateArgs = [
+                        "python3 ${WORKSPACE}/scripts/generate_notes.py",
+                        "--logs-file ${logsFile}",
+                        "--version '${params.VERSION}'",
+                        "--output ${notesFile}"
+                    ]
+                    
+                    // 添加可选参数
+                    if (params.RELEASE_DATE) {
+                        generateArgs.add("--release-date ${params.RELEASE_DATE}")
+                    }
+                    
+                    if (fileExists(env.CONFIG_FILE)) {
+                        generateArgs.add("--config ${env.CONFIG_FILE}")
+                    }
+                    
+                    if (env.USE_LLM == 'false') {
+                        generateArgs.add("--no-llm")
+                    }
+                    
+                    // 执行生成
+                    def generateResult = sh(
+                        script: generateArgs.join(" \\\n                                "),
+                        returnStatus: true
+                    )
+                    
+                    if (generateResult != 0) {
+                        error "发行说明生成失败"
+                    }
+                    
+                    // 检查生成结果
+                    if (!fileExists(notesFile)) {
+                        error "发行说明文件生成失败"
+                    }
+                    
+                    def notesContent = readFile(notesFile)
+                    echo "✅ 发行说明生成完成"
+                    echo "  文件大小: ${notesContent.length()} 字符"
+                    
+                    // 归档文件
+                    archiveArtifacts artifacts: 'release-generation/release_notes.md', fingerprint: true
+                }
+            }
+        }
+        
+        stage('Generate HTML Version') {
+            when {
+                expression { params.OUTPUT_FORMAT in ['html', 'both'] }
+            }
+            steps {
+                script {
+                    echo "生成HTML版本..."
+                    
+                    try {
+                        // 使用pandoc或自定义脚本转换为HTML
+                        sh """
+                            python3 ${WORKSPACE}/scripts/markdown_to_html.py \\
+                                --input ${WORKSPACE_DIR}/release_notes.md \\
+                                --output ${WORKSPACE_DIR}/release_notes.html \\
+                                --title 'Release ${params.VERSION}'
+                        """
+                        
+                        if (fileExists("${WORKSPACE_DIR}/release_notes.html")) {
+                            echo "✅ HTML版本生成完成"
+                            archiveArtifacts artifacts: 'release-generation/release_notes.html', fingerprint: true
+                        }
+                        
+                    } catch (Exception e) {
+                        echo "⚠️ HTML版本生成失败: ${e.getMessage()}"
+                        currentBuild.result = 'UNSTABLE'
+                    }
+                }
+            }
+        }
+        
+        stage('Publish Results') {
+            steps {
+                script {
+                    echo "发布结果..."
+                    
+                    // 生成构建摘要
+                    def notesFile = "${WORKSPACE_DIR}/release_notes.md"
+                    def notesContent = readFile(notesFile)
+                    
+                    // 设置构建摘要
+                    def summary = """
+                    <h3>发行说明生成完成</h3>
+                    <p><strong>版本:</strong> ${params.VERSION}</p>
+                    <p><strong>版本范围:</strong> ${params.START_REVISION} → ${params.END_REVISION}</p>
+                    <p><strong>文件大小:</strong> ${notesContent.length()} 字符</p>
+                    <p><strong>LLM状态:</strong> ${env.USE_LLM == 'true' ? '✅ 已使用' : '⚠️ 备用方案'}</p>
+                    """
+                    
+                    currentBuild.description = summary
+                    
+                    // 发布到文件服务器或Git仓库（可选）
+                    // publishToFileServer()
+                    // commitToGitRepo()
+                    
+                    echo "✅ 发行说明已生成并归档"
+                    echo "📁 下载地址: ${BUILD_URL}artifact/release-generation/release_notes.md"
+                }
+            }
+        }
+    }
+    
+    post {
+        success {
+            echo "🎉 发行说明生成成功完成"
+            
+            // 发送成功通知（可选）
+            script {
+                if (env.SEND_NOTIFICATIONS == 'true') {
+                    sh """
+                        python3 ${WORKSPACE}/scripts/send_notification.py \\
+                            --type release_notes_success \\
+                            --version '${params.VERSION}' \\
+                            --build-url ${BUILD_URL} \\
+                            --artifact-url ${BUILD_URL}artifact/release-generation/release_notes.md
+                    """
+                }
+            }
+        }
+        
+        failure {
+            echo "❌ 发行说明生成失败"
+            
+            // 发送失败通知
+            script {
+                try {
+                    sh """
+                        python3 ${WORKSPACE}/scripts/send_notification.py \\
+                            --type release_notes_failure \\
+                            --version '${params.VERSION}' \\
+                            --build-url ${BUILD_URL} \\
+                            --error '${currentBuild.description}'
+                    """
+                } catch (Exception e) {
+                    echo "通知发送失败: ${e.getMessage()}"
+                }
+            }
+        }
+        
+        unstable {
+            echo "⚠️ 发行说明生成完成但存在问题"
+        }
+        
+        always {
+            // 记录构建时间
+            script {
+                def duration = currentBuild.durationString.replace(' and counting', '')
+                echo "构建耗时: ${duration}"
+            }
+            
+            // 清理临时文件（可选）
+            script {
+                if (env.CLEANUP_WORKSPACE == 'true') {
+                    sh "rm -rf ${WORKSPACE_DIR}/*.tmp"
+                }
+            }
+        }
+    }
+}
